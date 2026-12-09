@@ -16,7 +16,7 @@
  * Plugin URI:        https://github.com/grappler/polylang-slug
  * GitHub Plugin URI: https://github.com/grappler/polylang-slug
  * Description:       Allows same slug for multiple languages in Polylang
- * Version:           0.2.3
+ * Version:           0.2.4
  * Requires at least: 4.0
  * Requires PHP:      5.3
  * Author:            Ulrich Pogson
@@ -128,10 +128,13 @@ add_filter( 'wp_unique_post_slug', 'polylang_slug_unique_slug_in_language', 10, 
 function polylang_slug_filter_queries( $query ) {
 	global $wpdb;
 
-	// Query for posts page, pages, attachments and hierarchical CPT. This is the only possible place to make the change. The SQL query is set in get_page_by_path()
+	// get_page_by_path() is the only caller of this statement. Rebuild it instead of
+	// splicing clauses into the original: Polylang 3.9 join_clause() has no trailing
+	// space, and the old regex left that space out, producing "IDWHERE".
+	$standardized = polylang_slug_standardize_query( $query );
 	$is_pages_sql = preg_match(
-		"#SELECT ID, post_name, post_parent, post_type FROM {$wpdb->posts} .*#",
-		polylang_slug_standardize_query( $query ),
+		"#^SELECT ID, post_name, post_parent, post_type FROM {$wpdb->posts} WHERE post_name IN \(([^)]+)\) AND post_type IN \(([^)]+)\)\s*$#",
+		$standardized,
 		$matches
 	);
 
@@ -150,32 +153,17 @@ function polylang_slug_filter_queries( $query ) {
 	// " AND pll_tr.term_taxonomy_id IN (" . implode(',', $languages) . ")".
 	$where_clause = polylang_slug_model_post_where_clause( $lang );
 
-	$query = preg_match(
-		"#(SELECT .* (?=FROM))(FROM .* (?=WHERE))(?:(WHERE .*(?=ORDER))|(WHERE .*$))(.*)#",
-		polylang_slug_standardize_query( $query ),
-		$matches
-	);
-
-	// Reindex array numerically $matches[3] and $matches[4] are not added together thus leaving a gap. With this $matches[5] moves up to $matches[4]
-	$matches = array_values( $matches );
-
-	// SELECT, FROM, INNER JOIN, WHERE, WHERE CLAUSE (additional), ORBER BY (if included)
-	$sql_query = $matches[1] . $matches[2] . $join_clause . $matches[3] . $where_clause . $matches[4];
+	$join_sql  = '' === trim( $join_clause ) ? '' : ' ' . trim( $join_clause );
+	$where_sql = '' === trim( $where_clause ) ? '' : ' ' . trim( $where_clause );
+	$sql_query = "SELECT ID, post_name, post_parent, post_type FROM {$wpdb->posts}{$join_sql} WHERE post_name IN ({$matches[1]}) AND post_type IN ({$matches[2]}){$where_sql}";
 
 	/**
-	 * Disable front end query modification.
-	 *
-	 * Allows disabling front end query modification if not needed.
+	 * Filters the language-aware get_page_by_path() query.
 	 *
 	 * @since 0.2.0
 	 *
 	 * @param string $sql_query    Database query.
-	 * @param array  $matches {
-	 *     @type string $matches[1] SELECT SQL Query.
-	 *     @type string $matches[2] FROM SQL Query.
-	 *     @type string $matches[3] WHERE SQL Query.
-	 *     @type string $matches[4] End of SQL Query (Possibly ORDER BY).
-	 * }
+	 * @param array  $matches      Regex matches. [1] is the post_name list, [2] is the post_type list.
 	 * @param string $join_clause  INNER JOIN Polylang clause.
 	 * @param string $where_clause Additional Polylang WHERE clause.
 	 */
